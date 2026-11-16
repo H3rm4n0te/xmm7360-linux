@@ -1,0 +1,30 @@
+#!/bin/sh
+# Reliable cellular on/off for the XMM7360. The firmware CANNOT survive soft
+# (CFUN/modprobe) cycling — it crashes into "A-CD_READY". A PCIe function-level
+# reset (FLR) is a real hardware reset that recovers it every time, so "on" does
+# FLR + reconnect (fresh clean session); "off" powers the radio down (CFUN=0).
+AT=/dev/wwan0at0
+PCI=$(lspci -D -d 8086:7360 2>/dev/null | awk '{print $1; exit}')
+[ -n "$PCI" ] || PCI=0000:03:00.0
+
+case "$1" in
+  on)
+    modprobe -r iosm 2>/dev/null
+    sleep 1
+    [ -e "/sys/bus/pci/devices/$PCI/reset" ] && echo 1 > "/sys/bus/pci/devices/$PCI/reset" 2>/dev/null
+    sleep 2
+    modprobe iosm
+    i=0; while [ ! -e /dev/wwan0xmmrpc0 ] && [ "$i" -lt 20 ]; do sleep 1; i=$((i+1)); done
+    sleep 1
+    /usr/local/bin/xmmrpc --config /etc/xmmrpc.toml && exit 0
+    sleep 5
+    exec /usr/local/bin/xmmrpc --config /etc/xmmrpc.toml
+    ;;
+  off)
+    printf 'AT+CFUN=0\r\n' > "$AT" 2>/dev/null; sleep 1
+    ip addr flush dev wwan0 2>/dev/null || true
+    ip link set wwan0 down 2>/dev/null || true
+    ;;
+  *)
+    echo "usage: lte-radio on|off" >&2; exit 2 ;;
+esac

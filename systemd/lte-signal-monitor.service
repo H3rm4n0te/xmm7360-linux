@@ -1,0 +1,7 @@
+[Unit]
+Description=Poll XMM7360 LTE signal and write /run/lte-signal.json
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/lte-signal-json --out /run/lte-signal.json

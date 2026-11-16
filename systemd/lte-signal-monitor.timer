@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh LTE signal status for the Plasma panel widget
+
+[Timer]
+OnBootSec=20
+OnUnitActiveSec=10
+AccuracySec=2s
+
+[Install]
+WantedBy=timers.target

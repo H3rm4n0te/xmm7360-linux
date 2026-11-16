@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""lte-signal-json — emit XMM7360 serving-cell signal as JSON for the panel
+widget. Run as root (reads /dev/wwan0at*). --out PATH writes atomically."""
+import os, sys, re, json, select, time, tempfile
+
+def q(fd, cmd, wait=1.5):
+    os.write(fd, (cmd + "\r\n").encode())
+    out, end = b"", time.time() + wait
+    while time.time() < end:
+        r, _, _ = select.select([fd], [], [], max(0, end - time.time()))
+        if r:
+            try: out += os.read(fd, 4096)
+            except BlockingIOError: pass
+        if out.rstrip().endswith(b"OK") or b"ERROR" in out: break
+    return out.decode(errors="replace")
+
+def wwan_up():
+    try:
+        import fcntl, struct, socket
+    except Exception:
+        pass
+    # Simple check: does wwan0 have a global IPv4? read from /proc or ip via sysfs.
+    try:
+        with open("/sys/class/net/wwan0/operstate") as f:
+            state = f.read().strip()
+    except OSError:
+        return False
+    # operstate is often "unknown" for point-to-point; confirm an inet addr.
+    for line in os.popen("ip -4 -o addr show wwan0 2>/dev/null"):
+        if "inet " in line:
+            return True
+    return False
+
+BANDS = [(1,0,599),(2,600,1199),(3,1200,1949),(4,1950,2399),(5,2400,2649),(7,2750,3449),
+         (8,3450,3799),(12,5010,5179),(13,5180,5279),(14,5280,5379),(17,5730,5849),
+         (18,5850,5999),(19,6000,6149),(20,6150,6449),(25,8040,8689),(26,8690,9039),
+         (28,9210,9659),(29,9660,9769),(30,9770,9869),(41,39650,41589),(66,66436,67335),(71,68586,68935)]
+BW = {0:"1.4",1:"3",2:"5",3:"10",4:"15",5:"20"}
+
+def earfcn_band(e):
+    for b,lo,hi in BANDS:
+        if lo <= e <= hi: return b
+    return None
+
+def hx(s):
+    try: return int(s.strip().strip('"'), 16)
+    except (ValueError, AttributeError): return None
+
+def bars(rsrp):
+    if rsrp is None: return 0
+    for lim, n in [(-85,5),(-95,4),(-103,3),(-110,2),(-118,1)]:
+        if rsrp >= lim: return n
+    return 0
+
+def collect():
+    for p in ("/dev/wwan0at0", "/dev/wwan0at1"):
+        try: fd = os.open(p, os.O_RDWR | os.O_NONBLOCK | os.O_NOCTTY)
+        except OSError: continue
+        try:
+            q(fd, "ATE0")
+            d = {c: q(fd, c) for c in ("AT+COPS?", "AT+XMCI=1", "AT+XCCINFO?", "AT+XLEC?")}
+            if "+XMCI:" in d.get("AT+XMCI=1","") or "+XCCINFO:" in d.get("AT+XCCINFO?",""):
+                return d
+        finally:
+            os.close(fd)
+    return None
+
+def build():
+    if not wwan_up():
+        return {"up": False}
+    d = collect()
+    if not d:
+        return {"up": True, "attached": False}
+    out = {"up": True, "attached": True}
+    m = re.search(r'\+COPS:\s*\d+,\d+,"([^"]*)",(\d+)', d["AT+COPS?"])
+    if m:
+        out["operator"] = m.group(1)
+        out["tech"] = {0:"GSM",2:"UMTS",6:"HSPA",7:"LTE",12:"LTE-CA"}.get(int(m.group(2)), m.group(2))
+    for line in d["AT+XMCI=1"].splitlines():
+        line = line.strip()
+        if line.startswith("+XMCI:"):
+            f = [x.strip() for x in line[len("+XMCI:"):].split(",")]
+            if f and f[0] == "4" and len(f) >= 12:
+                out["pci"] = hx(f[5]); out["earfcn"] = hx(f[6])
+                out["rsrp"] = int(f[9]) - 141
+                out["rsrq"] = round(int(f[10]) / 2 - 19.5, 1)
+                out["snr"] = int(f[11])
+                break
+    # Band: EARFCN -> band is deterministic; trust it first, fall back to XCCINFO.
+    if out.get("earfcn") is not None:
+        out["band"] = earfcn_band(out["earfcn"])
+    if not out.get("band"):
+        m = re.search(r'\+XCCINFO:\s*([^\r\n]+)', d["AT+XCCINFO?"])
+        if m:
+            fx = [x.strip().strip('"') for x in m.group(1).split(",")]
+            if len(fx) > 5 and fx[5].isdigit():
+                v = int(fx[5])
+                if v:
+                    out["band"] = v - 100 if v > 100 else v
+    m = re.search(r'\+XLEC:\s*(\d+),(\d+),([\d,]+)', d["AT+XLEC?"])
+    if m:
+        out["ca"] = m.group(1) == "1"
+        out["bw"] = "+".join(BW.get(int(x), x) for x in m.group(3).split(",") if x.strip().isdigit())
+    out["bars"] = bars(out.get("rsrp"))
+    return out
+
+def main():
+    data = build()
+    text = json.dumps(data)
+    out_path = None
+    if "--out" in sys.argv:
+        out_path = sys.argv[sys.argv.index("--out") + 1]
+    if out_path:
+        d = os.path.dirname(out_path) or "."
+        fd, tmp = tempfile.mkstemp(dir=d)
+        with os.fdopen(fd, "w") as f: f.write(text + "\n")
+        os.chmod(tmp, 0o644); os.replace(tmp, out_path)
+    else:
+        print(text)
+
+main()

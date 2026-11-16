@@ -1,0 +1,11 @@
+[Unit]
+Description=XMM7360 (Fibocom L850-GL) LTE — radio on/off + connect
+After=network.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/lte-radio on
+ExecStop=/usr/local/bin/lte-radio off
+RemainAfterExit=yes
+TimeoutStartSec=120
+[Install]
+WantedBy=multi-user.target

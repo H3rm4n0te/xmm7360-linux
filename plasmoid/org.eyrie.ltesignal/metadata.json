@@ -1,0 +1,14 @@
+{
+    "KPlugin": {
+        "Authors": [
+            { "Name": "Eyrie" }
+        ],
+        "Category": "Network",
+        "Description": "Cellular (Intel XMM7360 / Fibocom L850-GL) signal and band meter",
+        "Icon": "network-mobile-100-lte",
+        "Id": "org.eyrie.ltesignal",
+        "Name": "LTE Signal"
+    },
+    "KPackageStructure": "Plasma/Applet",
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

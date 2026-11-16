@@ -1,0 +1,5 @@
+# xmmrpc / cellular config. Copy to /etc/xmmrpc.toml and set your carrier APN.
+apn = "fast.t-mobile.com"   # T-Mobile US. Your carrier's APN (no user/pass for most US carriers).
+default_route = true        # install a default route via wwan0 (metric below) — automatic wifi failover
+write_resolv = true         # append the modem's DNS to /etc/resolv.conf
+metric = 1000               # wwan0 default-route metric (keep > your wifi's, so wifi stays primary)

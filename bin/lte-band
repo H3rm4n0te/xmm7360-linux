@@ -1,0 +1,79 @@
+#!/bin/bash
+# lte-band — control the XMM7360 LTE band preference (via AT+XACT), including an
+# automatic "optimize" that measures real download speed on each band and locks
+# the fastest. Self-elevates via sudo (needs the AT port, FLR, wwan0).
+[ "$(id -u)" -ne 0 ] && exec sudo "$0" "$@"
+
+AT=/dev/wwan0at0
+PCI=$(lspci -D -d 8086:7360 2>/dev/null | awk '{print $1; exit}'); [ -n "$PCI" ] || PCI=0000:03:00.0
+CFG=/etc/xmmrpc.toml
+XMMRPC=/usr/local/bin/xmmrpc
+SIGJSON=/usr/local/bin/lte-signal-json
+# LTE band code = 100 + band number. Lead with RAT/pref + 2G/3G bands (1,2,4,5,8).
+FAST='166,104'                                                                    # B66 + B4
+AUTO='1,2,4,5,8,101,102,103,104,105,107,108,112,113,117,118,119,120,126,128,129,130,141,166'
+# T-Mobile US bands this modem supports, best-first (B41 TDD = high capacity short range):
+CANDS='166:B66 104:B4 141:B41 102:B2 105:B5 112:B12'
+
+set_band() { printf 'AT+XACT=4,2,1,%s\r\n' "$1" > "$AT" 2>/dev/null; }
+
+flr_connect() {
+  printf 'AT+CFUN=0\r\n' > "$AT" 2>/dev/null; sleep 1
+  ip link set wwan0 down 2>/dev/null
+  modprobe -r iosm 2>/dev/null; sleep 1
+  [ -e "/sys/bus/pci/devices/$PCI/reset" ] && echo 1 > "/sys/bus/pci/devices/$PCI/reset" 2>/dev/null
+  sleep 2; modprobe iosm
+  local i=0; while [ ! -e /dev/wwan0xmmrpc0 ] && [ "$i" -lt 20 ]; do sleep 1; i=$((i+1)); done
+  sleep 1
+  timeout 60 "$XMMRPC" --config "$CFG" >/dev/null 2>&1
+  sleep 2
+}
+
+speed_mbps() {  # prints Mbps (0 if not connected)
+  ip -4 -o addr show wwan0 2>/dev/null | grep -q inet || { echo 0; return; }
+  local b
+  b=$(curl --interface wwan0 --max-time 20 -o /dev/null -s -w '%{speed_download}' \
+        'https://speed.cloudflare.com/__down?bytes=20000000' 2>/dev/null)
+  awk "BEGIN{printf \"%.2f\", ${b:-0}*8/1e6}"
+}
+
+case "${1:-show}" in
+  fast) set_band "$FAST"; echo "band pref = FAST (B66+B4). Reconnect to apply (toggle switch / systemctl restart xmmrpc)." ;;
+  auto) set_band "$AUTO"; echo "band pref = AUTO (all bands; best coverage, slower). Reconnect to apply." ;;
+  show)
+    python3 - "$AT" <<'PY'
+import os,select,time,sys
+fd=os.open(sys.argv[1],os.O_RDWR|os.O_NONBLOCK|os.O_NOCTTY)
+os.write(fd,b"AT+XACT?\r\n")
+out=b""; end=time.time()+2
+while time.time()<end:
+    r,_,_=select.select([fd],[],[],0.3)
+    if r:
+        try: out+=os.read(fd,4096)
+        except BlockingIOError: pass
+    if b"OK" in out: break
+os.close(fd)
+for ln in out.decode(errors="replace").splitlines():
+    if "XACT" in ln: print(ln.strip())
+PY
+    ;;
+  optimize)
+    echo "Optimizing — measuring each band (cellular will cycle for a few minutes)..."
+    best=''; bestn=''; bestm=0; table=''
+    for e in $CANDS; do
+      code=${e%%:*}; name=${e##*:}
+      set_band "$code"; flr_connect
+      m=$(speed_mbps)
+      printf "  %-4s => %7s Mbps\n" "$name" "$m"
+      table="$table$name:$m "
+      if awk "BEGIN{exit !($m > $bestm)}"; then bestm=$m; best=$code; bestn=$name; fi
+    done
+    if [ -z "$best" ] || awk "BEGIN{exit !($bestm <= 0)}"; then
+      echo "No band produced a working connection; restoring AUTO."; set_band "$AUTO"; flr_connect; exit 1
+    fi
+    echo "Fastest: $bestn at $bestm Mbps — locking it in."
+    set_band "$best"; flr_connect
+    echo "Done. Locked to $bestn.  [$table]"
+    ;;
+  *) echo "usage: lte-band fast|auto|optimize|show" >&2; exit 2 ;;
+esac
